@@ -24,6 +24,7 @@ static void run_child(const char *path, int input_fd, int output_fd,
                       long memory_mb)
 {
     struct rlimit limit;
+    sigset_t no_signals;
     char *arguments[2];
 
     if (dup2(input_fd, STDIN_FILENO) < 0) {
@@ -34,6 +35,13 @@ static void run_child(const char *path, int input_fd, int output_fd,
     }
     if (signal(SIGPIPE, SIG_DFL) == SIG_ERR) {
         child_fail("bot: signal failed\n");
+    }
+    if (setpgid(0, 0) < 0) {
+        child_fail("bot: setpgid failed\n");
+    }
+    sigemptyset(&no_signals);
+    if (sigprocmask(SIG_SETMASK, &no_signals, NULL) < 0) {
+        child_fail("bot: sigprocmask failed\n");
     }
 
     limit.rlim_cur = (rlim_t)memory_mb * 1024 * 1024;
