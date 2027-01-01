@@ -11,11 +11,12 @@ so the project contains no chess logic of its own.
 
 ## Status
 
-Setup only. Phase 1 (one full, refereed game) is next.
+Phase 1 works: two Stockfish players finish a full game and every move is
+checked. A bot that hangs is not handled until Phase 2.
 
 | Phase | Goal | Done |
 |---|---|---|
-| 1 | One full game with every move checked | no |
+| 1 | One full game with every move checked | yes |
 | 2 | Time limits, bad bots, clean Ctrl+C | no |
 | 3 | Parallel tournament | no |
 | 4 | Shared-memory leaderboard and demos | no |
@@ -35,3 +36,19 @@ Fedora:
 ```bash
 sudo dnf install -y gcc make gdb stockfish nmap-ncat libasan libtsan
 ```
+
+## Build and run
+
+```bash
+make
+./arena
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--stockfish PATH` | `stockfish` from `PATH` | Stockfish program |
+| `--movetime MS` | 100 | thinking time per move |
+| `--memory MB` | 1024 | memory cap for each bot |
+
+`make asan` and `make tsan` build debug versions that find memory errors and
+data races.

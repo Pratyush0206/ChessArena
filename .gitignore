@@ -2,6 +2,8 @@
 *.o
 /build/
 /arena
+/arena-tsan
+/arena-asan
 /scoreboard
 /slow_bot
 /cheater_bot
