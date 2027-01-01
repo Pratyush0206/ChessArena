@@ -269,12 +269,56 @@ int bot_wait_for(Bot *bot, const char *start, char *line, size_t size)
     }
 }
 
+static int wait_for_exit(Bot *bot)
+{
+    struct timespec pause;
+    long long end_ms;
+    pid_t pid;
+
+    pause.tv_sec = 0;
+    pause.tv_nsec = 5000000;
+    end_ms = current_time_ms() + QUIT_LIMIT_MS;
+
+    while (current_time_ms() < end_ms) {
+        pid = waitpid(bot->pid, NULL, WNOHANG);
+        if (pid == bot->pid) {
+            return 0;
+        }
+        if (pid < 0 && errno != EINTR) {
+            perror("waitpid");
+            return -1;
+        }
+        if (nanosleep(&pause, NULL) < 0 && errno != EINTR) {
+            perror("nanosleep");
+            return -1;
+        }
+    }
+    return -1;
+}
+
+static int kill_bot(Bot *bot)
+{
+    if (kill(bot->pid, SIGKILL) < 0) {
+        perror("kill");
+        return -1;
+    }
+    while (waitpid(bot->pid, NULL, 0) < 0) {
+        if (errno != EINTR) {
+            perror("waitpid");
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int bot_stop(Bot *bot)
 {
     int status = 0;
 
-    if (bot_send(bot, "quit\n") < 0) {
-        status = -1;
+    if (!bot->timed_out) {
+        if (bot_send(bot, "quit\n") < 0) {
+            status = -1;
+        }
     }
     if (close_fd(bot->write_fd) < 0) {
         status = -1;
@@ -282,11 +326,14 @@ int bot_stop(Bot *bot)
     if (close_fd(bot->read_fd) < 0) {
         status = -1;
     }
-    while (waitpid(bot->pid, NULL, 0) < 0) {
-        if (errno != EINTR) {
-            perror("waitpid");
-            return -1;
+
+    if (!bot->timed_out) {
+        if (wait_for_exit(bot) == 0) {
+            return status;
         }
+    }
+    if (kill_bot(bot) < 0) {
+        status = -1;
     }
     return status;
 }

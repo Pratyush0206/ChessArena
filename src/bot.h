@@ -7,6 +7,7 @@
 
 #define LINE_SIZE 8192
 #define REPLY_LIMIT_MS 10000
+#define QUIT_LIMIT_MS 1000
 
 typedef struct {
     const char *name;
