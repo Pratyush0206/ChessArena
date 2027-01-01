@@ -71,7 +71,11 @@ int stop_finish(void)
         fprintf(stderr, "pthread_join: %s\n", strerror(error));
         return -1;
     }
-    if (close(stop_pipe[0]) < 0 || close(stop_pipe[1]) < 0) {
+    if (close(stop_pipe[0]) < 0) {
+        perror("close");
+        return -1;
+    }
+    if (close(stop_pipe[1]) < 0) {
         perror("close");
         return -1;
     }
