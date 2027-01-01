@@ -2,6 +2,7 @@
 #define GAME_H
 
 #define MAX_HALF_MOVES 200
+#define GRACE_MS 500
 
 #define WHITE 0
 #define BLACK 1

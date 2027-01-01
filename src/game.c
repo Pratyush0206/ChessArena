@@ -13,6 +13,14 @@ static int other_side(int side)
     return WHITE;
 }
 
+static const char *failure_reason(const Bot *bot)
+{
+    if (bot->timed_out) {
+        return "timeout";
+    }
+    return "crash";
+}
+
 static int ask_move(Bot *bot, const char *moves, int move_ms, char *move)
 {
     char line[LINE_SIZE];
@@ -21,7 +29,7 @@ static int ask_move(Bot *bot, const char *moves, int move_ms, char *move)
     if (bot_send_position(bot, moves) < 0) {
         return -1;
     }
-    bot_set_deadline(bot, REPLY_LIMIT_MS);
+    bot_set_deadline(bot, move_ms + GRACE_MS);
     snprintf(command, sizeof(command), "go movetime %d\n", move_ms);
     if (bot_send(bot, command) < 0) {
         return -1;
@@ -75,7 +83,7 @@ static int play_moves(Bot *white, Bot *black, int move_ms, GameResult *result)
 
         if (ask_move(bot, moves, move_ms, move) < 0) {
             result->winner = other_side(side);
-            result->reason = "crash";
+            result->reason = failure_reason(bot);
             return 0;
         }
         if (!referee_is_legal(&position, move)) {
@@ -117,10 +125,10 @@ int game_play(const Player *white, const Player *black, int move_ms,
 
     if (bot_setup(&white_bot, white->skill) < 0) {
         result->winner = BLACK;
-        result->reason = "crash";
+        result->reason = failure_reason(&white_bot);
     } else if (bot_setup(&black_bot, black->skill) < 0) {
         result->winner = WHITE;
-        result->reason = "crash";
+        result->reason = failure_reason(&black_bot);
     } else {
         status = play_moves(&white_bot, &black_bot, move_ms, result);
     }
