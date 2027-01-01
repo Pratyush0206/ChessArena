@@ -203,7 +203,11 @@ int main(int argc, char **argv)
         return 1;
     }
     if (referee_start(path, memory_mb) < 0) {
-        fprintf(stderr, "Could not start the referee.\n");
+        if (stop_requested()) {
+            printf("Stopped by a signal.\n");
+        } else {
+            fprintf(stderr, "Could not start the referee.\n");
+        }
         stop_finish();
         return 1;
     }
