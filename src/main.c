@@ -1,5 +1,6 @@
 #include "game.h"
 #include "referee.h"
+#include "stop.h"
 
 #include <errno.h>
 #include <getopt.h>
@@ -198,17 +199,28 @@ int main(int argc, char **argv)
         perror("signal");
         return 1;
     }
+    if (stop_start() < 0) {
+        return 1;
+    }
     if (referee_start(path, memory_mb) < 0) {
         fprintf(stderr, "Could not start the referee.\n");
+        stop_finish();
         return 1;
     }
 
     if (play_games(players, move_ms, memory_mb) < 0) {
-        fprintf(stderr, "The games were stopped because of an error.\n");
+        if (stop_requested()) {
+            printf("Stopped by a signal.\n");
+        } else {
+            fprintf(stderr, "The games were stopped because of an error.\n");
+        }
         exit_code = 1;
     }
 
     if (referee_stop() < 0) {
+        exit_code = 1;
+    }
+    if (stop_finish() < 0) {
         exit_code = 1;
     }
     if (check_no_children() < 0) {

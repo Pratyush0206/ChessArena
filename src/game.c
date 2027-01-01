@@ -1,6 +1,7 @@
 #include "game.h"
 #include "bot.h"
 #include "referee.h"
+#include "stop.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -55,6 +56,9 @@ static int play_moves(Bot *white, Bot *black, int move_ms, GameResult *result)
     result->half_moves = 0;
 
     while (1) {
+        if (stop_requested()) {
+            return -1;
+        }
         if (referee_look(moves, &position) < 0) {
             return -1;
         }
