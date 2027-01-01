@@ -2,11 +2,14 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static void child_fail(const char *message)
@@ -43,6 +46,23 @@ static void run_child(const char *path, int input_fd, int output_fd,
     arguments[1] = NULL;
     execv(path, arguments);
     child_fail("bot: could not run the program\n");
+}
+
+static long long current_time_ms(void)
+{
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
+        perror("clock_gettime");
+        exit(1);
+    }
+    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+void bot_set_deadline(Bot *bot, int limit_ms)
+{
+    bot->deadline_ms = current_time_ms() + limit_ms;
+    bot->timed_out = false;
 }
 
 static int close_fd(int fd)
@@ -93,6 +113,7 @@ int bot_start(Bot *bot, const char *name, const char *path, long memory_mb)
     bot->read_fd = output_pipe[0];
     bot->buffer_length = 0;
     bot->buffer_position = 0;
+    bot_set_deadline(bot, REPLY_LIMIT_MS);
     return 0;
 }
 
@@ -101,6 +122,7 @@ int bot_setup(Bot *bot, int skill)
     char line[LINE_SIZE];
     char command[64];
 
+    bot_set_deadline(bot, REPLY_LIMIT_MS);
     if (bot_send(bot, "uci\n") < 0) {
         return -1;
     }
@@ -158,28 +180,65 @@ int bot_send_position(Bot *bot, const char *moves)
     return bot_send(bot, command);
 }
 
+static int wait_for_data(Bot *bot)
+{
+    struct pollfd item;
+    long long remaining;
+    int ready;
+
+    while (1) {
+        remaining = bot->deadline_ms - current_time_ms();
+        if (remaining <= 0) {
+            fprintf(stderr, "%s: did not answer in time\n", bot->name);
+            bot->timed_out = true;
+            return -1;
+        }
+
+        item.fd = bot->read_fd;
+        item.events = POLLIN;
+        item.revents = 0;
+        ready = poll(&item, 1, (int)remaining);
+        if (ready < 0 && errno != EINTR) {
+            perror("poll");
+            return -1;
+        }
+        if (ready > 0) {
+            return 0;
+        }
+    }
+}
+
+static int fill_buffer(Bot *bot)
+{
+    ssize_t count;
+
+    if (wait_for_data(bot) < 0) {
+        return -1;
+    }
+    count = read(bot->read_fd, bot->buffer, sizeof(bot->buffer));
+    if (count < 0) {
+        fprintf(stderr, "%s: read: %s\n", bot->name, strerror(errno));
+        return -1;
+    }
+    if (count == 0) {
+        fprintf(stderr, "%s: exited unexpectedly\n", bot->name);
+        return -1;
+    }
+    bot->buffer_length = (size_t)count;
+    bot->buffer_position = 0;
+    return 0;
+}
+
 int bot_read_line(Bot *bot, char *line, size_t size)
 {
     size_t length = 0;
-    ssize_t count;
     char letter;
 
     while (1) {
         if (bot->buffer_position == bot->buffer_length) {
-            count = read(bot->read_fd, bot->buffer, sizeof(bot->buffer));
-            if (count < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                fprintf(stderr, "%s: read: %s\n", bot->name, strerror(errno));
+            if (fill_buffer(bot) < 0) {
                 return -1;
             }
-            if (count == 0) {
-                fprintf(stderr, "%s: exited unexpectedly\n", bot->name);
-                return -1;
-            }
-            bot->buffer_length = (size_t)count;
-            bot->buffer_position = 0;
         }
 
         letter = bot->buffer[bot->buffer_position];

@@ -110,6 +110,7 @@ static int read_check(Position *position)
 int referee_look(const char *moves, Position *position)
 {
     position->in_check = false;
+    bot_set_deadline(&referee, REPLY_LIMIT_MS);
 
     if (bot_send_position(&referee, moves) < 0) {
         return -1;

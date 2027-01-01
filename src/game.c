@@ -21,6 +21,7 @@ static int ask_move(Bot *bot, const char *moves, int move_ms, char *move)
     if (bot_send_position(bot, moves) < 0) {
         return -1;
     }
+    bot_set_deadline(bot, REPLY_LIMIT_MS);
     snprintf(command, sizeof(command), "go movetime %d\n", move_ms);
     if (bot_send(bot, command) < 0) {
         return -1;
