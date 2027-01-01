@@ -11,6 +11,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#define PLAYER_COUNT 6
+#define GAME_COUNT 3
+
 static void print_usage(void)
 {
     printf("Usage: ./arena [options]\n");
@@ -86,6 +89,56 @@ static void print_result(const Player *white, const Player *black,
     printf(" (%s) after %d half-moves\n", result->reason, result->half_moves);
 }
 
+static void set_player(Player *player, const char *name, const char *path,
+                       int skill)
+{
+    player->name = name;
+    player->path = path;
+    player->skill = skill;
+}
+
+static void create_players(Player *players, const char *stockfish)
+{
+    set_player(&players[0], "SF-0", stockfish, 0);
+    set_player(&players[1], "SF-5", stockfish, 5);
+    set_player(&players[2], "SF-10", stockfish, 10);
+    set_player(&players[3], "SF-20", stockfish, 20);
+    set_player(&players[4], "Slow", "./slow_bot", 0);
+    set_player(&players[5], "Cheater", "./cheater_bot", 0);
+}
+
+static int check_players(const Player *players)
+{
+    int i;
+
+    for (i = 0; i < PLAYER_COUNT; i++) {
+        if (access(players[i].path, X_OK) < 0) {
+            perror(players[i].path);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int play_games(const Player *players, int move_ms, long memory_mb)
+{
+    const int games[GAME_COUNT][2] = {{1, 4}, {5, 3}, {1, 3}};
+    const Player *white;
+    const Player *black;
+    GameResult result;
+    int i;
+
+    for (i = 0; i < GAME_COUNT; i++) {
+        white = &players[games[i][0]];
+        black = &players[games[i][1]];
+        if (game_play(white, black, move_ms, memory_mb, &result) < 0) {
+            return -1;
+        }
+        print_result(white, black, &result);
+    }
+    return 0;
+}
+
 static int check_no_children(void)
 {
     if (waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD) {
@@ -111,9 +164,7 @@ int main(int argc, char **argv)
     long memory_mb = 1024;
     int exit_code = 0;
     int option;
-    Player white;
-    Player black;
-    GameResult result;
+    Player players[PLAYER_COUNT];
 
     option = getopt_long(argc, argv, "", options, NULL);
     while (option != -1) {
@@ -138,6 +189,11 @@ int main(int argc, char **argv)
                 stockfish);
         return 1;
     }
+    create_players(players, path);
+    if (check_players(players) < 0) {
+        fprintf(stderr, "Run make, then start the arena from its folder.\n");
+        return 1;
+    }
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
         perror("signal");
         return 1;
@@ -147,18 +203,9 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    white.name = "SF-5";
-    white.path = path;
-    white.skill = 5;
-    black.name = "SF-20";
-    black.path = path;
-    black.skill = 20;
-
-    if (game_play(&white, &black, move_ms, memory_mb, &result) < 0) {
-        fprintf(stderr, "The game was stopped because of an error.\n");
+    if (play_games(players, move_ms, memory_mb) < 0) {
+        fprintf(stderr, "The games were stopped because of an error.\n");
         exit_code = 1;
-    } else {
-        print_result(&white, &black, &result);
     }
 
     if (referee_stop() < 0) {
