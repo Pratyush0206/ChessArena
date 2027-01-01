@@ -18,7 +18,9 @@ The arena runs chess games between programs. It knows nothing about chess. It
 starts the programs, carries messages between them, and enforces the rules by
 asking a referee.
 
-Right now it plays one game, which needs four processes:
+Right now it plays three games, one after another: SF-5 against the slow bot,
+the cheater against SF-20, and SF-5 against SF-20. Each game needs four
+processes:
 
 ```
                  arena (our program)
@@ -90,6 +92,8 @@ The `Bot` structure holds everything about one child:
 | `buffer` | bytes already read from the pipe |
 | `buffer_length` | how many bytes are in the buffer |
 | `buffer_position` | the next byte to use |
+| `deadline_ms` | when the current reply must be complete |
+| `timed_out` | true if the bot missed its deadline |
 
 **`bot_start`** creates the child process.
 1. Creates two pipes. In each, index 0 is the read end and 1 is the write end.
@@ -102,13 +106,22 @@ The `Bot` structure holds everything about one child:
 **`run_child`** runs in the child, between `fork` and `exec`.
 1. `dup2` makes the pipes its standard input and output.
 2. `SIGPIPE` goes back to its default behaviour.
-3. `setrlimit` caps the memory.
-4. `execv` replaces the program with the bot. It returns only if it failed.
+3. `setpgid` puts the bot in its own process group, so Ctrl+C in the terminal
+   reaches only the arena.
+4. `sigprocmask` unblocks all signals, because the child inherits the arena's
+   blocked ones.
+5. `setrlimit` caps the memory.
+6. `execv` replaces the program with the bot. It returns only if it failed.
 
 **`child_fail`** prints an error with `write` and ends the child with `_exit`.
 It does not use `printf` or `exit`, which are unsafe here (see the questions).
 
 **`close_fd`** closes a descriptor and reports an error.
+
+**`current_time_ms`** reads the monotonic clock in milliseconds. This clock never
+jumps when somebody changes the date.
+
+**`bot_set_deadline`** sets the time by which the next reply must be complete.
 
 **`bot_setup`** does the UCI startup: `uci`, the options, then `isready`.
 
@@ -119,16 +132,28 @@ it tries again.
 **`bot_send_position`** sends the moves played so far. The word `moves` is left
 out when there are none.
 
+**`wait_for_data`** sleeps in `poll` until the bot has sent something, the time
+is up, or the arena is stopping. The remaining time is worked out again on each
+pass, so a bot that keeps sending useless lines still runs out of time.
+
+**`fill_buffer`** waits for data and reads it into the buffer.
+
 **`bot_read_line`** returns one line. It takes one letter at a time from the
-buffer and calls `read` only when the buffer is empty. It stops at a newline.
+buffer and calls `fill_buffer` only when the buffer is empty. It stops at a newline.
 This handles half lines and several lines in one `read`. If `read` returns 0,
 the bot has exited.
 
 **`bot_wait_for`** reads and drops lines until one begins with the given text.
 
-**`bot_stop`** sends `quit`, closes both pipes, then waits for the child with
-`waitpid`. It waits even if `quit` could not be sent, because a dead child must
-still be reaped.
+**`wait_for_exit`** gives the bot one second to exit. It calls `waitpid` with
+`WNOHANG`, which returns at once, and sleeps 5 ms between tries.
+
+**`kill_bot`** sends `SIGKILL`, which a process cannot catch or ignore, then
+reaps the child.
+
+**`bot_stop`** ends a bot. If it missed a deadline, it is killed straight away.
+Otherwise it gets `quit` and one second to exit, and is killed if it does not.
+It is always reaped.
 
 ### `src/referee.h` and `src/referee.c`: the rules
 
@@ -163,14 +188,44 @@ one side.
 
 **`other_side`** returns the opponent.
 
-**`ask_move`** asks a bot for a move. Returns -1 if the bot has died.
+**`failure_reason`** returns "timeout" or "crash".
+
+**`ask_move`** asks a bot for a move. The limit is the thinking time plus 500 ms
+of grace for starting up and passing messages. Returns -1 if the bot has died.
 
 **`play_moves`** is the main loop described in "One move, step by step". It
-returns -1 only if the referee failed, because then no result can be trusted.
+returns -1 if the referee failed, because then no result can be trusted, or if
+the arena is stopping.
 The `moves` array is big enough for 200 moves of up to 7 letters and a space.
 
 **`game_play`** starts both bots, sets them up, plays, and always stops both.
 A bot that fails during setup loses.
+
+### `src/stop.h` and `src/stop.c`: clean shutdown
+
+**`stop_start`** creates a pipe, blocks `SIGINT` and `SIGTERM`, and starts the
+signal thread. Threads inherit blocked signals, so the signals stay blocked in
+every thread created later.
+
+**`wait_for_signal`** is the signal thread. `sigwait` sleeps until one of the
+blocked signals arrives. The thread then sets the stop flag and writes one byte
+to the pipe.
+
+**`stop_requested`** tells whether the arena should stop. The flag is atomic,
+because one thread writes it while others read it.
+
+**`stop_fd`** returns the read end of the pipe. `wait_for_data` watches it
+together with the bot's pipe. Nobody reads the byte, so the pipe stays readable
+and wakes every thread, not just one.
+
+**`stop_finish`** ends the signal thread when no signal came, and closes the
+pipe.
+
+### `bots/slow_bot.c` and `bots/cheater_bot.c`
+
+Both complete the UCI startup. The slow bot then ignores `go`. The cheater
+always answers `bestmove a1a1`. Both call `fflush` after each line, because
+output to a pipe is otherwise held back until the buffer is full.
 
 ### `src/main.c`: the program
 
@@ -181,18 +236,25 @@ A bot that fails during setup loses.
 **`find_program`** looks for a program in the folders listed in `PATH`. It
 copies `PATH` first, because `strtok_r` changes the text it splits.
 
+**`set_player`** and **`create_players`** fill the table of six players.
+
+**`check_players`** makes sure every bot program exists before starting.
+
+**`play_games`** plays the three games in turn.
+
 **`print_result`** prints the winner and the reason.
 
 **`check_no_children`** proves nothing was left behind. `waitpid(-1, ...)` asks
 about any child. The error `ECHILD` means there are none.
 
 **`main`** reads the options, finds Stockfish, ignores `SIGPIPE`, starts the
-referee, plays the game, prints the result and stops the referee.
+signal thread and the referee, plays the games, and shuts everything down.
 
 ### `Makefile`
 
-`make` builds the arena. `make asan` builds a version that finds memory errors
-and `make tsan` one that finds data races. `make clean` deletes all three.
+`make` builds the arena and both small bots. `make asan` builds a version that finds memory errors
+and `make tsan` one that finds data races. `make clean` deletes everything
+that was built.
 
 ## System calls used
 
@@ -204,6 +266,12 @@ and `make tsan` one that finds data races. `make clean` deletes all three.
 | `setrlimit` with `RLIMIT_AS` | cap the bot's address space |
 | `read`, `write`, `close` | talk to the bot |
 | `waitpid` | reap the bot so that it does not stay a zombie |
+| `poll` | wait for a bot with a time limit |
+| `clock_gettime` | measure the deadline |
+| `kill` with `SIGKILL` | end a stuck bot |
+| `setpgid` | keep Ctrl+C away from the bots |
+| `pthread_sigmask`, `sigwait`, `sigprocmask` | handle signals in one thread |
+| `nanosleep` | pause between checks for an exited bot |
 | `signal` | ignore `SIGPIPE` in the arena, restore it in the child |
 
 ## Design decisions
@@ -217,9 +285,12 @@ and `make tsan` one that finds data races. `make clean` deletes all three.
 - **1 GB memory cap:** Stockfish 16 crashed with a 64 MB cap, gave no move with
   128 MB, and played normally with 200 MB. The default leaves room for other
   versions.
+- **`poll` and not `alarm`:** an alarm belongs to the whole process. Several
+  games will run at once, and each needs its own timer.
+- **One signal thread:** almost nothing is safe inside a signal handler. After
+  `sigwait`, the code runs in a normal thread and may call anything.
 
-**Current limitation:** a bot that never answers would hang the arena. Move
-time limits are the next step.
+**Current limitation:** games run one at a time. Parallel games are next.
 
 ## Interview questions
 
@@ -264,6 +335,28 @@ loses. Ignored signals stay ignored after `exec`, so the child restores it.
 A pipe is a stream of bytes and knows nothing about lines. One `read` can
 return half a line or several lines.
 
+**How is the time limit measured?**
+One deadline covers the whole reply. Before each `poll`, the remaining time is
+worked out from the monotonic clock. A limit per line would let a bot stay
+alive forever by sending lines.
+
+**Why `SIGKILL` and not `SIGTERM`?**
+A bot can ignore `SIGTERM`. It cannot ignore `SIGKILL`.
+
+**Why does Ctrl+C not kill the bots directly?**
+The terminal sends `SIGINT` to the whole foreground process group. The bots
+would die first and the arena could record it as a crash. `setpgid` gives each
+bot its own group, so only the arena gets the signal.
+
+**How does a sleeping thread notice Ctrl+C?**
+It sleeps in `poll` on two descriptors: the bot's pipe and the stop pipe. The
+signal thread writes to the stop pipe, which wakes it. Checking only the flag
+would not work, because a sleeping thread cannot check anything.
+
+**Why does the child reset its signal mask?**
+Blocked signals are inherited through `fork` and stay blocked after `exec`.
+Without the reset, `SIGTERM` would have no effect on the bots.
+
 ## Practice
 
 Explain in your own words:
@@ -271,6 +364,8 @@ Explain in your own words:
 1. What happens to one move between `go movetime` and "legal"?
 2. What would go wrong without `close_fd(output_pipe[1])` in the parent?
 3. Why does `bot_send` need a loop around `write`?
+4. Why does one byte in the stop pipe wake every thread?
+5. What happens if a bot ignores `quit`?
 
 Change to make yourself: print how long the game took, using
 `clock_gettime(CLOCK_MONOTONIC)` in `main.c`.
