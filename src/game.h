@@ -1,23 +1,25 @@
-/* One game between two bots. */
 #ifndef GAME_H
 #define GAME_H
 
-#define MAX_HALF_MOVES 200  /* the game is a draw when this is reached */
+#define MAX_HALF_MOVES 200
+
+#define WHITE 0
+#define BLACK 1
+#define DRAW 2
 
 typedef struct {
     const char *name;
-    const char *path;       /* program to run */
-    int skill;              /* Stockfish "Skill Level" */
+    const char *path;
+    int skill;
 } Player;
 
 typedef struct {
-    int winner;             /* 0 = White, 1 = Black, -1 = draw */
+    int winner;
     const char *reason;
     int half_moves;
 } GameResult;
 
-/* Play a full game. Returns -1 if it could not be refereed. */
 int game_play(const Player *white, const Player *black, int move_ms,
-              long mem_mb, GameResult *result);
+              long memory_mb, GameResult *result);
 
 #endif

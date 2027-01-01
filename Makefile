@@ -1,32 +1,20 @@
-CC      = gcc
-CFLAGS  = -std=c11 -D_GNU_SOURCE -Wall -Wextra -O2 -g $(SAN)
-LDFLAGS = -pthread $(SAN)
+CC = gcc
+CFLAGS = -std=c11 -D_GNU_SOURCE -Wall -Wextra -g -pthread
+SOURCES = src/main.c src/game.c src/referee.c src/bot.c
+HEADERS = src/game.h src/referee.h src/bot.h
 
-# The debug builds below override these, so each build keeps its own objects.
-BUILD = build/normal
-ARENA = arena
-SAN   =
+all: arena
 
-OBJS = $(patsubst src/%.c,$(BUILD)/%.o,$(wildcard src/*.c))
+arena: $(SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) -O2 -o arena $(SOURCES)
 
-all: $(ARENA)
+tsan: $(SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) -fsanitize=thread -o arena-tsan $(SOURCES)
 
-$(ARENA): $(OBJS)
-	$(CC) -o $@ $^ $(LDFLAGS)
-
-$(BUILD)/%.o: src/%.c
-	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) -pthread -MMD -c -o $@ $<
-
-# Debug builds: finds data races (tsan) and memory errors (asan).
-tsan:
-	$(MAKE) BUILD=build/tsan ARENA=arena-tsan SAN=-fsanitize=thread
-asan:
-	$(MAKE) BUILD=build/asan ARENA=arena-asan SAN=-fsanitize=address,undefined
+asan: $(SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o arena-asan $(SOURCES)
 
 clean:
-	rm -rf build arena arena-tsan arena-asan
-
--include $(OBJS:.o=.d)
+	rm -f arena arena-tsan arena-asan
 
 .PHONY: all tsan asan clean

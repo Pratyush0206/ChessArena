@@ -6,11 +6,12 @@
 
 static Bot referee;
 
-int referee_start(const char *stockfish, long mem_mb)
+int referee_start(const char *path, long memory_mb)
 {
-    if (bot_start(&referee, "referee", stockfish, mem_mb) < 0)
+    if (bot_start(&referee, "referee", path, memory_mb) < 0) {
         return -1;
-    if (bot_init_uci(&referee, -1) < 0) {
+    }
+    if (bot_setup(&referee, 20) < 0) {
         bot_stop(&referee);
         return -1;
     }
@@ -22,67 +23,117 @@ int referee_stop(void)
     return bot_stop(&referee);
 }
 
-/* Move lines look like "e2e4: 1" or "e7e8q: 1". Returns false for others. */
-static bool parse_move_line(const char *line, char move[MOVE_LEN])
+static bool is_square(char column, char row)
 {
-    size_t n = strcspn(line, ":");
-    if (line[n] != ':' || (n != 4 && n != 5))
+    if (column < 'a' || column > 'h') {
         return false;
-    if (line[0] < 'a' || line[0] > 'h' || line[1] < '1' || line[1] > '8' ||
-        line[2] < 'a' || line[2] > 'h' || line[3] < '1' || line[3] > '8')
+    }
+    if (row < '1' || row > '8') {
         return false;
-    memcpy(move, line, n);
-    move[n] = '\0';
+    }
     return true;
 }
 
-int referee_look(const char *moves, Position *pos)
+static bool read_move(const char *line, char *move)
 {
-    char line[LINE_MAX_LEN];
+    size_t length = 0;
 
-    pos->count = 0;
-    pos->in_check = false;
+    while (line[length] != '\0' && line[length] != ':') {
+        length = length + 1;
+    }
+    if (line[length] != ':') {
+        return false;
+    }
+    if (length != 4 && length != 5) {
+        return false;
+    }
+    if (!is_square(line[0], line[1])) {
+        return false;
+    }
+    if (!is_square(line[2], line[3])) {
+        return false;
+    }
+    memcpy(move, line, length);
+    move[length] = '\0';
+    return true;
+}
 
-    if (bot_send(&referee, "position startpos%s%s",
-                 *moves ? " moves " : "", moves) < 0 ||
-        bot_send(&referee, "go perft 1") < 0)
-        return -1;
+static int read_legal_moves(Position *position)
+{
+    char line[LINE_SIZE];
+    char move[MOVE_SIZE];
+    int expected;
 
-    /* The list ends with a "Nodes searched: N" line. */
-    for (;;) {
-        if (bot_read_line(&referee, line, sizeof line) < 0)
+    position->count = 0;
+    while (1) {
+        if (bot_read_line(&referee, line, sizeof(line)) < 0) {
             return -1;
-        if (strncmp(line, "Nodes searched:", 15) == 0)
+        }
+        if (sscanf(line, "Nodes searched: %d", &expected) == 1) {
             break;
-        if (pos->count < MAX_LEGAL &&
-            parse_move_line(line, pos->legal[pos->count]))
-            pos->count++;
+        }
+        if (read_move(line, move)) {
+            if (position->count == MAX_LEGAL_MOVES) {
+                fprintf(stderr, "referee: too many moves\n");
+                return -1;
+            }
+            strcpy(position->legal_moves[position->count], move);
+            position->count = position->count + 1;
+        }
     }
 
-    /* N must match what we parsed, or the output format is not what we expect. */
-    int nodes;
-    if (sscanf(line, "Nodes searched: %d", &nodes) != 1 || nodes != pos->count) {
-        fprintf(stderr, "referee: parsed %d moves, but got \"%s\"\n",
-                pos->count, line);
+    if (position->count != expected) {
+        fprintf(stderr, "referee: read %d moves but expected %d\n",
+                position->count, expected);
         return -1;
     }
-    if (pos->count > 0)
-        return 0;
-
-    /* No legal moves: checkmate if a piece gives check, otherwise stalemate.
-     * "d" is sent only now, because Stockfish may answer it before perft. */
-    if (bot_send(&referee, "d") < 0 ||
-        bot_wait_for(&referee, "Checkers:", line, sizeof line) < 0)
-        return -1;
-    const char *checkers = line + strlen("Checkers:");
-    pos->in_check = checkers[strspn(checkers, " ")] != '\0';
     return 0;
 }
 
-bool referee_is_legal(const Position *pos, const char *move)
+static int read_check(Position *position)
 {
-    for (int i = 0; i < pos->count; i++)
-        if (strcmp(pos->legal[i], move) == 0)
+    char line[LINE_SIZE];
+    char square[MOVE_SIZE];
+
+    if (bot_send(&referee, "d\n") < 0) {
+        return -1;
+    }
+    if (bot_wait_for(&referee, "Checkers:", line, sizeof(line)) < 0) {
+        return -1;
+    }
+    if (sscanf(line, "Checkers: %7s", square) == 1) {
+        position->in_check = true;
+    }
+    return 0;
+}
+
+int referee_look(const char *moves, Position *position)
+{
+    position->in_check = false;
+
+    if (bot_send_position(&referee, moves) < 0) {
+        return -1;
+    }
+    if (bot_send(&referee, "go perft 1\n") < 0) {
+        return -1;
+    }
+    if (read_legal_moves(position) < 0) {
+        return -1;
+    }
+    if (position->count == 0) {
+        return read_check(position);
+    }
+    return 0;
+}
+
+bool referee_is_legal(const Position *position, const char *move)
+{
+    int i;
+
+    for (i = 0; i < position->count; i++) {
+        if (strcmp(position->legal_moves[i], move) == 0) {
             return true;
+        }
+    }
     return false;
 }

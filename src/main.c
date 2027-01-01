@@ -11,115 +11,161 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static void usage(const char *prog)
+static void print_usage(void)
 {
-    printf("Usage: %s [options]\n"
-           "  --stockfish PATH  Stockfish program (default: stockfish from PATH)\n"
-           "  --movetime MS     thinking time per move (default: 100)\n"
-           "  --memory MB       memory cap for each bot (default: 1024)\n"
-           "  --help            show this text\n", prog);
+    printf("Usage: ./arena [options]\n");
+    printf("  --stockfish PATH  Stockfish program (default: search PATH)\n");
+    printf("  --movetime MS     thinking time per move (default: 100)\n");
+    printf("  --memory MB       memory cap for each bot (default: 1024)\n");
+    printf("  --help            show this text\n");
 }
 
-/* Parse a whole number of at least 1, or exit with an error. */
-static long parse_number(const char *option, const char *text)
+static long read_number(const char *text)
 {
     char *end;
+    long number;
+
     errno = 0;
-    long n = strtol(text, &end, 10);
-    if (errno || end == text || *end || n < 1 || n > 1000000) {
-        fprintf(stderr, "--%s needs a number from 1 to 1000000\n", option);
-        exit(EXIT_FAILURE);
+    number = strtol(text, &end, 10);
+    if (errno != 0 || end == text || *end != '\0') {
+        fprintf(stderr, "Not a number: %s\n", text);
+        exit(1);
     }
-    return n;
+    if (number < 1 || number > 1000000) {
+        fprintf(stderr, "Number must be from 1 to 1000000: %s\n", text);
+        exit(1);
+    }
+    return number;
 }
 
-/* Turn a program name into a path, as the shell does. This is done here
- * because execvp, which searches PATH itself, is not safe to call between
- * fork and exec in a threaded program. */
 static int find_program(const char *name, char *path, size_t size)
 {
-    if (strchr(name, '/')) {
+    const char *path_variable;
+    char *folders;
+    char *folder;
+    char *rest;
+
+    if (strchr(name, '/') != NULL) {
         snprintf(path, size, "%s", name);
         return access(path, X_OK);
     }
-    const char *dir = getenv("PATH");
-    while (dir && *dir) {
-        int n = (int)strcspn(dir, ":");
-        snprintf(path, size, "%.*s/%s", n, dir, name);
-        if (access(path, X_OK) == 0)
-            return 0;
-        dir += n + (dir[n] == ':');
+
+    path_variable = getenv("PATH");
+    if (path_variable == NULL) {
+        return -1;
     }
+    folders = strdup(path_variable);
+    if (folders == NULL) {
+        perror("strdup");
+        return -1;
+    }
+
+    folder = strtok_r(folders, ":", &rest);
+    while (folder != NULL) {
+        snprintf(path, size, "%s/%s", folder, name);
+        if (access(path, X_OK) == 0) {
+            free(folders);
+            return 0;
+        }
+        folder = strtok_r(NULL, ":", &rest);
+    }
+    free(folders);
+    return -1;
+}
+
+static void print_result(const Player *white, const Player *black,
+                         const GameResult *result)
+{
+    if (result->winner == WHITE) {
+        printf("Result: %s beat %s", white->name, black->name);
+    } else if (result->winner == BLACK) {
+        printf("Result: %s beat %s", black->name, white->name);
+    } else {
+        printf("Result: draw");
+    }
+    printf(" (%s) after %d half-moves\n", result->reason, result->half_moves);
+}
+
+static int check_no_children(void)
+{
+    if (waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD) {
+        printf("All child processes were reaped.\n");
+        return 0;
+    }
+    fprintf(stderr, "Some child processes were not reaped.\n");
     return -1;
 }
 
 int main(int argc, char **argv)
 {
-    const char *stockfish = "stockfish";
-    int move_ms = 100;
-    long mem_mb = 1024;
-
     static const struct option options[] = {
-        { "stockfish", required_argument, NULL, 's' },
-        { "movetime",  required_argument, NULL, 't' },
-        { "memory",    required_argument, NULL, 'm' },
-        { "help",      no_argument,       NULL, 'h' },
-        { 0 }
+        {"stockfish", required_argument, NULL, 's'},
+        {"movetime", required_argument, NULL, 't'},
+        {"memory", required_argument, NULL, 'm'},
+        {"help", no_argument, NULL, 'h'},
+        {NULL, 0, NULL, 0}
     };
-    int opt;
-    while ((opt = getopt_long(argc, argv, "", options, NULL)) != -1) {
-        switch (opt) {
-        case 's': stockfish = optarg; break;
-        case 't': move_ms = (int)parse_number("movetime", optarg); break;
-        case 'm': mem_mb = parse_number("memory", optarg); break;
-        case 'h': usage(argv[0]); return EXIT_SUCCESS;
-        default:  usage(argv[0]); return EXIT_FAILURE;
+    const char *stockfish = "stockfish";
+    char path[PATH_MAX];
+    int move_ms = 100;
+    long memory_mb = 1024;
+    int exit_code = 0;
+    int option;
+    Player white;
+    Player black;
+    GameResult result;
+
+    option = getopt_long(argc, argv, "", options, NULL);
+    while (option != -1) {
+        if (option == 's') {
+            stockfish = optarg;
+        } else if (option == 't') {
+            move_ms = (int)read_number(optarg);
+        } else if (option == 'm') {
+            memory_mb = read_number(optarg);
+        } else if (option == 'h') {
+            print_usage();
+            return 0;
+        } else {
+            print_usage();
+            return 1;
         }
+        option = getopt_long(argc, argv, "", options, NULL);
     }
 
-    char path[PATH_MAX];
-    if (find_program(stockfish, path, sizeof path) < 0) {
+    if (find_program(stockfish, path, sizeof(path)) < 0) {
         fprintf(stderr, "Cannot find %s. Install it or use --stockfish PATH.\n",
                 stockfish);
-        return EXIT_FAILURE;
+        return 1;
     }
-
-    /* Writing to a dead bot must return an error, not kill the arena. */
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
         perror("signal");
-        return EXIT_FAILURE;
+        return 1;
     }
-
-    if (referee_start(path, mem_mb) < 0) {
+    if (referee_start(path, memory_mb) < 0) {
         fprintf(stderr, "Could not start the referee.\n");
-        return EXIT_FAILURE;
+        return 1;
     }
 
-    const Player white = { "SF-5", path, 5 };
-    const Player black = { "SF-20", path, 20 };
-    GameResult result;
-    int status = game_play(&white, &black, move_ms, mem_mb, &result);
+    white.name = "SF-5";
+    white.path = path;
+    white.skill = 5;
+    black.name = "SF-20";
+    black.path = path;
+    black.skill = 20;
 
-    if (status < 0)
+    if (game_play(&white, &black, move_ms, memory_mb, &result) < 0) {
         fprintf(stderr, "The game was stopped because of an error.\n");
-    else if (result.winner < 0)
-        printf("Result: draw (%s) after %d half-moves\n",
-               result.reason, result.half_moves);
-    else
-        printf("Result: %s beat %s (%s) after %d half-moves\n",
-               result.winner == 0 ? white.name : black.name,
-               result.winner == 0 ? black.name : white.name,
-               result.reason, result.half_moves);
-
-    if (referee_stop() < 0)
-        status = -1;
-
-    /* waitpid fails with ECHILD only when no children are left at all. */
-    if (waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD)
-        printf("All child processes were reaped.\n");
-    else {
-        fprintf(stderr, "Some child processes were not reaped.\n");
-        status = -1;
+        exit_code = 1;
+    } else {
+        print_result(&white, &black, &result);
     }
-    return status < 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+
+    if (referee_stop() < 0) {
+        exit_code = 1;
+    }
+    if (check_no_children() < 0) {
+        exit_code = 1;
+    }
+    return exit_code;
 }

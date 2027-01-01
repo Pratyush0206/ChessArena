@@ -5,100 +5,126 @@
 #include <stdio.h>
 #include <string.h>
 
-static void set_result(GameResult *r, int winner, const char *reason)
+static int other_side(int side)
 {
-    r->winner = winner;
-    r->reason = reason;
+    if (side == WHITE) {
+        return BLACK;
+    }
+    return WHITE;
 }
 
-/* Ask for a move. Returns -1 if the bot died. */
-static int ask_move(Bot *bot, const char *moves, int move_ms, char move[MOVE_LEN])
+static int ask_move(Bot *bot, const char *moves, int move_ms, char *move)
 {
-    char line[LINE_MAX_LEN];
+    char line[LINE_SIZE];
+    char command[64];
 
-    if (bot_send(bot, "position startpos%s%s",
-                 *moves ? " moves " : "", moves) < 0 ||
-        bot_send(bot, "go movetime %d", move_ms) < 0 ||
-        bot_wait_for(bot, "bestmove", line, sizeof line) < 0)
+    if (bot_send_position(bot, moves) < 0) {
         return -1;
-
-    /* The limit of 7 is MOVE_LEN - 1. A missing move becomes an illegal one. */
-    if (sscanf(line, "bestmove %7s", move) != 1)
-        strcpy(move, "(none)");
+    }
+    snprintf(command, sizeof(command), "go movetime %d\n", move_ms);
+    if (bot_send(bot, command) < 0) {
+        return -1;
+    }
+    if (bot_wait_for(bot, "bestmove", line, sizeof(line)) < 0) {
+        return -1;
+    }
+    if (sscanf(line, "bestmove %7s", move) != 1) {
+        strcpy(move, "none");
+    }
     return 0;
 }
 
-/* Play moves until the game ends. Returns -1 if the referee failed. */
-static int play_moves(Bot bots[2], int move_ms, GameResult *result)
+static int play_moves(Bot *white, Bot *black, int move_ms, GameResult *result)
 {
-    char moves[MAX_HALF_MOVES * MOVE_LEN] = "";
-    size_t len = 0;
-    Position pos;
+    char moves[MAX_HALF_MOVES * MOVE_SIZE];
+    char move[MOVE_SIZE];
+    Position position;
+    Bot *bot;
+    int side = WHITE;
 
-    for (int n = 0; ; n++) {
-        int side = n % 2;               /* 0 = White to move, 1 = Black */
-        result->half_moves = n;
+    moves[0] = '\0';
+    result->half_moves = 0;
 
-        if (referee_look(moves, &pos) < 0)
+    while (1) {
+        if (referee_look(moves, &position) < 0) {
             return -1;
-        if (pos.count == 0) {
-            if (pos.in_check)
-                set_result(result, !side, "checkmate");
-            else
-                set_result(result, -1, "stalemate");
+        }
+
+        if (position.count == 0) {
+            if (position.in_check) {
+                result->winner = other_side(side);
+                result->reason = "checkmate";
+            } else {
+                result->winner = DRAW;
+                result->reason = "stalemate";
+            }
             return 0;
         }
-        if (n == MAX_HALF_MOVES) {
-            set_result(result, -1, "move limit");
+        if (result->half_moves == MAX_HALF_MOVES) {
+            result->winner = DRAW;
+            result->reason = "move limit";
             return 0;
         }
 
-        char move[MOVE_LEN];
-        if (ask_move(&bots[side], moves, move_ms, move) < 0) {
-            set_result(result, !side, "crash");
-            return 0;
+        if (side == WHITE) {
+            bot = white;
+        } else {
+            bot = black;
         }
-        if (!referee_is_legal(&pos, move)) {
-            printf("%3d. %-6s %-6s ILLEGAL\n", n + 1, bots[side].name, move);
-            set_result(result, !side, "illegal move");
-            return 0;
-        }
-        printf("%3d. %-6s %-6s legal (1 of %d)\n",
-               n + 1, bots[side].name, move, pos.count);
 
-        len += (size_t)snprintf(moves + len, sizeof moves - len, "%s%s",
-                                len ? " " : "", move);
+        if (ask_move(bot, moves, move_ms, move) < 0) {
+            result->winner = other_side(side);
+            result->reason = "crash";
+            return 0;
+        }
+        if (!referee_is_legal(&position, move)) {
+            printf("%s played %s: illegal\n", bot->name, move);
+            result->winner = other_side(side);
+            result->reason = "illegal move";
+            return 0;
+        }
+
+        if (strlen(moves) > 0) {
+            strcat(moves, " ");
+        }
+        strcat(moves, move);
+        result->half_moves = result->half_moves + 1;
+        printf("%d. %s played %s: legal\n", result->half_moves, bot->name, move);
+
+        side = other_side(side);
     }
 }
 
 int game_play(const Player *white, const Player *black, int move_ms,
-              long mem_mb, GameResult *result)
+              long memory_mb, GameResult *result)
 {
-    const Player *players[2] = { white, black };
-    Bot bots[2];
-    int started = 0, status = 0;
+    Bot white_bot;
+    Bot black_bot;
+    int status = 0;
 
-    *result = (GameResult){ .winner = -1, .reason = "not finished" };
+    result->winner = DRAW;
+    result->reason = "not finished";
+    result->half_moves = 0;
 
-    for (; started < 2; started++)
-        if (bot_start(&bots[started], players[started]->name,
-                      players[started]->path, mem_mb) < 0) {
-            status = -1;
-            break;
-        }
+    if (bot_start(&white_bot, white->name, white->path, memory_mb) < 0) {
+        return -1;
+    }
+    if (bot_start(&black_bot, black->name, black->path, memory_mb) < 0) {
+        bot_stop(&white_bot);
+        return -1;
+    }
 
-    /* A bot that fails its startup loses, like any other crash. */
-    for (int side = 0; status == 0 && side < 2; side++)
-        if (bot_init_uci(&bots[side], players[side]->skill) < 0) {
-            set_result(result, !side, "crash");
-            goto stop;
-        }
+    if (bot_setup(&white_bot, white->skill) < 0) {
+        result->winner = BLACK;
+        result->reason = "crash";
+    } else if (bot_setup(&black_bot, black->skill) < 0) {
+        result->winner = WHITE;
+        result->reason = "crash";
+    } else {
+        status = play_moves(&white_bot, &black_bot, move_ms, result);
+    }
 
-    if (status == 0)
-        status = play_moves(bots, move_ms, result);
-
-stop:
-    for (int i = 0; i < started; i++)
-        bot_stop(&bots[i]);
+    bot_stop(&white_bot);
+    bot_stop(&black_bot);
     return status;
 }
