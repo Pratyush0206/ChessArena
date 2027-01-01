@@ -11,13 +11,13 @@ so the project contains no chess logic of its own.
 
 ## Status
 
-Phase 1 works: two Stockfish players finish a full game and every move is
-checked. A bot that hangs is not handled until Phase 2.
+Three games are played one after another: a bot that never answers, a bot that
+cheats, and a normal game. Parallel games come next.
 
 | Phase | Goal | Done |
 |---|---|---|
 | 1 | One full game with every move checked | yes |
-| 2 | Time limits, bad bots, clean Ctrl+C | no |
+| 2 | Time limits, bad bots, clean Ctrl+C | yes |
 | 3 | Parallel tournament | no |
 | 4 | Shared-memory leaderboard and demos | no |
 | 5 | Scheduling, game files, TCP and UDP | no |
@@ -43,6 +43,9 @@ sudo dnf install -y gcc make gdb stockfish nmap-ncat libasan libtsan
 make
 ./arena
 ```
+
+Run it from the project folder, because it starts `./slow_bot` and
+`./cheater_bot`. Press Ctrl+C to stop early.
 
 | Option | Default | Meaning |
 |---|---|---|
