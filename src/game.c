@@ -86,6 +86,9 @@ static int play_moves(Bot *white, Bot *black, int move_ms, GameResult *result)
         }
 
         if (ask_move(bot, moves, move_ms, move) < 0) {
+            if (stop_requested()) {
+                return -1;
+            }
             result->winner = other_side(side);
             result->reason = failure_reason(bot);
             return 0;
@@ -135,6 +138,9 @@ int game_play(const Player *white, const Player *black, int move_ms,
         result->reason = failure_reason(&black_bot);
     } else {
         status = play_moves(&white_bot, &black_bot, move_ms, result);
+    }
+    if (stop_requested()) {
+        status = -1;
     }
 
     bot_stop(&white_bot);

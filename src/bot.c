@@ -1,4 +1,5 @@
 #include "bot.h"
+#include "stop.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -190,7 +191,7 @@ int bot_send_position(Bot *bot, const char *moves)
 
 static int wait_for_data(Bot *bot)
 {
-    struct pollfd item;
+    struct pollfd items[2];
     long long remaining;
     int ready;
 
@@ -202,15 +203,21 @@ static int wait_for_data(Bot *bot)
             return -1;
         }
 
-        item.fd = bot->read_fd;
-        item.events = POLLIN;
-        item.revents = 0;
-        ready = poll(&item, 1, (int)remaining);
+        items[0].fd = bot->read_fd;
+        items[0].events = POLLIN;
+        items[0].revents = 0;
+        items[1].fd = stop_fd();
+        items[1].events = POLLIN;
+        items[1].revents = 0;
+        ready = poll(items, 2, (int)remaining);
         if (ready < 0 && errno != EINTR) {
             perror("poll");
             return -1;
         }
-        if (ready > 0) {
+        if (stop_requested()) {
+            return -1;
+        }
+        if (ready > 0 && items[0].revents != 0) {
             return 0;
         }
     }
