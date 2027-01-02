@@ -17,6 +17,7 @@ static void print_usage(void)
 {
     printf("Usage: ./arena [options]\n");
     printf("  --stockfish PATH  Stockfish program (default: search PATH)\n");
+    printf("  --workers N       number of worker threads (default: 4)\n");
     printf("  --movetime MS     thinking time per move (default: 100)\n");
     printf("  --memory MB       memory cap for each bot (default: 1024)\n");
     printf("  --help            show this text\n");
@@ -121,12 +122,14 @@ int main(int argc, char **argv)
     static const struct option options[] = {
         {"stockfish", required_argument, NULL, 's'},
         {"movetime", required_argument, NULL, 't'},
+        {"workers", required_argument, NULL, 'w'},
         {"memory", required_argument, NULL, 'm'},
         {"help", no_argument, NULL, 'h'},
         {NULL, 0, NULL, 0}
     };
     const char *stockfish = "stockfish";
     char path[PATH_MAX];
+    int worker_count = 4;
     int move_ms = 100;
     long memory_mb = 1024;
     int exit_code = 0;
@@ -139,6 +142,13 @@ int main(int argc, char **argv)
             stockfish = optarg;
         } else if (option == 't') {
             move_ms = (int)read_number(optarg);
+        } else if (option == 'w') {
+            worker_count = (int)read_number(optarg);
+            if (worker_count > MAX_WORKERS) {
+                fprintf(stderr, "At most %d workers are allowed.\n",
+                        MAX_WORKERS);
+                return 1;
+            }
         } else if (option == 'm') {
             memory_mb = read_number(optarg);
         } else if (option == 'h') {
@@ -178,7 +188,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (tournament_run(players, 4, move_ms, memory_mb) < 0) {
+    if (tournament_run(players, worker_count, move_ms, memory_mb) < 0) {
         fprintf(stderr, "The games were stopped because of an error.\n");
         exit_code = 1;
     } else if (stop_requested()) {
