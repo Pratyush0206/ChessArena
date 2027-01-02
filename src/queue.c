@@ -10,6 +10,7 @@ int queue_init(GameQueue *queue)
 
     queue->added = 0;
     queue->taken = 0;
+    queue->closed = false;
     error = pthread_mutex_init(&queue->mutex, NULL);
     if (error != 0) {
         fprintf(stderr, "pthread_mutex_init: %s\n", strerror(error));
@@ -39,14 +40,27 @@ int queue_add(GameQueue *queue, const Game *game)
     return 0;
 }
 
-void queue_take(GameQueue *queue, Game *game)
+bool queue_take(GameQueue *queue, Game *game)
 {
     sync_lock(&queue->mutex);
-    while (queue->taken == queue->added) {
+    while (queue->taken == queue->added && !queue->closed) {
         sync_wait(&queue->changed, &queue->mutex);
+    }
+    if (queue->taken == queue->added) {
+        sync_unlock(&queue->mutex);
+        return false;
     }
     *game = queue->games[queue->taken];
     queue->taken = queue->taken + 1;
+    sync_unlock(&queue->mutex);
+    return true;
+}
+
+void queue_close(GameQueue *queue)
+{
+    sync_lock(&queue->mutex);
+    queue->closed = true;
+    sync_wake_all(&queue->changed);
     sync_unlock(&queue->mutex);
 }
 

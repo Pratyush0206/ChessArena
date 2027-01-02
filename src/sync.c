@@ -31,3 +31,8 @@ void sync_wake_one(pthread_cond_t *condition)
 {
     check(pthread_cond_signal(condition), "pthread_cond_signal");
 }
+
+void sync_wake_all(pthread_cond_t *condition)
+{
+    check(pthread_cond_broadcast(condition), "pthread_cond_broadcast");
+}
