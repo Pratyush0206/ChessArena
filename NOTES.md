@@ -356,6 +356,344 @@ that was built.
 **Current limitation:** a player can be in two games at once. Player locks are
 the next step.
 
+## Topics in detail
+
+1. [Processes, fork and exec](#processes-fork-and-exec)
+2. [Zombies and orphans](#zombies-and-orphans)
+3. [File descriptors and pipes](#file-descriptors-and-pipes)
+4. [Signals](#signals)
+5. [Virtual memory and limits](#virtual-memory-and-limits)
+6. [Threads](#threads)
+7. [Race conditions and mutexes](#race-conditions-and-mutexes)
+8. [Condition variables](#condition-variables)
+9. [Producer-consumer and thread pools](#producer-consumer-and-thread-pools)
+
+### Processes, fork and exec
+
+**What it is.** A program is a file on disk. A process is a program that is
+running. Each process has its own memory, its own open files and a process ID.
+
+**Why it is needed.** Processes are isolated. If a bot crashes or uses too much
+memory, the arena is not harmed. Threads cannot give this protection.
+
+**How it works.** Linux creates a process in two steps:
+
+```
+arena --fork--> arena            continues, fork returned the child's ID
+          \---> copy of arena    fork returned 0
+                     |
+                   execv
+                     |
+                 stockfish       same process ID, new program
+```
+
+`fork` copies the calling process. Copying all memory would be slow, so both
+processes share the same pages until one of them writes. Only then is that page
+copied. This is called copy-on-write. `exec` throws away the copy and loads a
+new program, but keeps the process ID and the open file descriptors.
+
+The gap between the two calls is useful: the child can change its own input,
+output, limits and signals before the new program starts.
+
+A process is running, ready (waiting for a CPU), sleeping (waiting for an
+event), stopped, or a zombie.
+
+**In this project.** `bot_start` and `run_child` in `src/bot.c`.
+
+**Common mistakes**
+- Forgetting that code after `fork` runs in both processes.
+- Forgetting that `exec` returns when it fails. The child would then continue as
+  a second arena. `child_fail` prevents this.
+
+**Questions**
+- *What does `fork` return?* 0 in the child, the child's ID in the parent, -1 on
+  failure.
+- *What survives `exec`?* The process ID, open descriptors without
+  close-on-exec, ignored signals and the signal mask. Memory and signal handlers
+  do not.
+
+### Zombies and orphans
+
+**What they are.** A zombie has exited, but its parent has not read its exit
+status. An orphan is still running, but its parent has exited.
+
+**Why zombies exist.** The parent may want to know how the child ended, so the
+kernel keeps a small record until the parent calls `waitpid`.
+
+**Why they matter.** A zombie uses no memory or CPU, but it keeps a process ID.
+Too many of them and no new process can start.
+
+| | Zombie | Orphan |
+|---|---|---|
+| Running? | no | yes |
+| Parent | alive, did not wait | gone |
+| Solved by | `waitpid` in the parent | adopted by process 1, which waits for it |
+
+**In this project.** `bot_stop` always reaps. `check_no_children` proves it. If
+the arena itself is killed, the bots become orphans. Their input then reaches
+end-of-file, and they exit.
+
+**Questions**
+- *Can you kill a zombie?* No, it is already dead. Its parent must wait for it,
+  or the parent must exit.
+- *What does `WNOHANG` do?* `waitpid` returns at once if the child still runs.
+
+### File descriptors and pipes
+
+**What they are.** A file descriptor is a small number that stands for an open
+file, pipe or socket. 0 is input, 1 is output and 2 is errors. A pipe is a small
+buffer in the kernel with a read end and a write end.
+
+**Why they are needed.** Processes do not share memory, so they need the kernel
+to pass data between them. This is called inter-process communication (IPC).
+
+**How it works**
+
+```
+arena  write_fd --> [ pipe ] --> 0 (input)   bot
+arena  read_fd  <-- [ pipe ] <-- 1 (output)  bot
+```
+
+- Reading an empty pipe sleeps until data comes.
+- Writing to a full pipe sleeps until there is room (64 KB on Linux by default).
+- Reading returns 0 when the pipe is empty and every write end is closed.
+- Writing when every read end is closed fails with `EPIPE` and sends `SIGPIPE`.
+
+`dup2(a, b)` makes `b` refer to the same open file as `a`.
+
+**Compared with other IPC**
+
+| Method | Good for | Weak point |
+|---|---|---|
+| Pipe | a stream between parent and child | one direction, related processes |
+| Named pipe (FIFO) | unrelated processes | one direction |
+| Shared memory | fast access to the same data | needs locks |
+| Message queue | separate messages | size limits |
+| Socket | other computers | more work to set up |
+
+**In this project.** Pipes fit because the bots already read input and write
+output, and need no changes.
+
+**Common mistakes**
+- Leaving unused ends open, so end-of-file never arrives.
+- Thinking that one `write` matches one `read`. A pipe has no message limits.
+- Two processes that each wait for the other to read first: both hang.
+
+**Questions**
+- *How does a shell run `a | b`?* One pipe, two forks, and `dup2` in each child.
+
+### Signals
+
+**What they are.** A signal is a short notice from the kernel to a process, such
+as "the user pressed Ctrl+C". It carries little more than a number.
+
+| Signal | Cause | Default |
+|---|---|---|
+| `SIGINT` | Ctrl+C | ends the process |
+| `SIGTERM` | polite request to stop | ends the process |
+| `SIGKILL` | forced stop | ends it, cannot be caught |
+| `SIGPIPE` | write to a closed pipe | ends the process |
+| `SIGSEGV` | bad memory access | ends the process |
+
+**How they work.** A process can use the default action, ignore the signal, or
+run a handler. It can also block a signal, which then waits (is *pending*) until
+it is unblocked. Ignored signals are lost. Blocked ones are only delayed.
+
+**The problem with handlers.** A handler can interrupt the program anywhere,
+even inside `malloc`. Calling `malloc` or `printf` in the handler may then hang.
+Only async-signal-safe functions are allowed.
+
+**In this project.** `SIGINT` and `SIGTERM` are blocked in every thread. One
+thread collects them with `sigwait` in `src/stop.c`, where any function is safe.
+
+**Common mistakes**
+- Blocking signals after creating threads. The new mask must be set first, so
+  that threads inherit it.
+- Forgetting that a child inherits the mask.
+- Treating `EINTR` as a real failure. It only means "interrupted, try again".
+
+**Questions**
+- *Which thread receives a signal sent to the process?* Any one that does not
+  block it. That is why all threads block it here.
+
+### Virtual memory and limits
+
+**What it is.** Every process sees its own private range of addresses. The
+kernel and the CPU translate them to real memory in pages, usually 4 KB.
+
+**Why it is needed.** Two processes can use the same address for different data,
+and neither can touch the other's memory. A process can also reserve more than
+it uses, because real memory is given only when a page is first touched.
+
+- *Virtual size:* all addresses reserved.
+- *Resident size:* real memory in use now.
+
+**In this project.** `setrlimit(RLIMIT_AS)` in `run_child` limits the virtual
+size. Above the limit, `malloc` and `mmap` fail. Limits survive `exec` and apply
+to each process separately.
+
+**Common mistakes**
+- Thinking `RLIMIT_AS` limits real memory. It limits reserved addresses, so the
+  cap must be well above real use.
+
+**Questions**
+- *Soft and hard limits?* The soft limit is enforced. A process may raise it up
+  to the hard limit. Both are set here, so a bot cannot raise its own.
+
+### Threads
+
+**What they are.** A thread is one line of execution inside a process. All
+threads of a process share its memory and open files. Each has its own stack and
+registers.
+
+| | Process | Thread |
+|---|---|---|
+| Memory | separate | shared |
+| Cost to create | higher | lower |
+| Communication | needs IPC | plain variables, with locks |
+| A crash | affects only itself | ends the whole process |
+
+**Why they are needed.** A worker spends most of its time waiting for a bot.
+With several workers, other games move on during that time.
+
+**How they work.** `pthread_create` starts a function in a new thread.
+`pthread_join` waits for it to end and frees what it used. In Linux, threads and
+processes are both *tasks* to the scheduler. Threads are tasks that share memory.
+
+**In this project.** Workers run `run_worker`. All share one `Tournament`, but
+`game`, `result` and the bots are local variables, so each worker has its own on
+its stack and needs no lock for them.
+
+**Threads and processes together.** Bots are processes because they are separate
+programs and may misbehave. Workers are threads because they trust each other
+and share a queue.
+
+**Common mistakes**
+- Passing the address of a loop variable to several threads.
+- Returning from a function while a thread still uses its local variables.
+  `tournament_run` joins all workers before `tournament` disappears.
+
+**Questions**
+- *Concurrency or parallelism?* Concurrency is several tasks in progress.
+  Parallelism is several running at the same instant, which needs several cores.
+
+### Race conditions and mutexes
+
+**What they are.** A race condition is a result that depends on timing. It
+happens when threads share data, at least one changes it, and nothing controls
+the order. The code that touches the shared data is the critical section. A
+mutex lets only one thread in at a time.
+
+**Example.** `taken = taken + 1` is three steps: read, add, write.
+
+```
+worker A reads taken = 3
+worker B reads taken = 3
+worker A writes 4
+worker B writes 4        both play game 3, and one count is lost
+```
+
+With a mutex, B cannot read until A has written.
+
+**How it works.** On Linux, locking a free mutex is one atomic CPU instruction
+and does not enter the kernel. If the mutex is taken, the thread sleeps in the
+kernel (a *futex*) until it is released.
+
+**In this project**
+
+| Mutex | Protects |
+|---|---|
+| `queue->mutex` | the list of games and its counters |
+| `referee_mutex` | one full question and answer with the referee |
+
+The second shows that a mutex can protect a conversation, not only a variable.
+
+**Common mistakes**
+- Leaving a function without unlocking. Every `return` in `queue_add` and
+  `queue_take` unlocks first.
+- Holding a lock during slow work that does not need it.
+- Locking in one place but not in another that uses the same data.
+
+**Questions**
+- *Mutex or spinlock?* A mutex sleeps while it waits. A spinlock keeps the CPU
+  busy, which is good only for very short waits.
+- *How do you find races?* ThreadSanitizer (`make tsan`) records memory accesses
+  and reports two that are not ordered by a lock.
+
+### Condition variables
+
+**What it is.** A way for a thread to sleep until another thread says that
+something has changed.
+
+**Why it is needed.** A mutex gives exclusive access but cannot wait for an
+event. Without a condition variable, a worker would check the empty queue again
+and again and waste the CPU. This is called busy waiting.
+
+**How it works**
+
+```
+worker                              main thread
+lock
+queue empty: wait
+  (unlocks and sleeps)
+                                    lock, add game, signal, unlock
+  (wakes and locks again)
+queue not empty: take game
+unlock
+```
+
+`signal` wakes one waiting thread, `broadcast` wakes all. Adding one game gives
+work to one worker, so `queue_add` uses `signal`. Closing concerns everybody, so
+`queue_close` uses `broadcast`.
+
+A condition variable remembers nothing. If nobody is waiting, the signal is
+lost. This is why the real state is kept in `added`, `taken` and `closed`, and
+checked with the mutex held.
+
+**Common mistakes**
+- Using `if` instead of `while`.
+- Changing the state without holding the mutex.
+- Using `signal` where several threads must wake. The others sleep forever.
+
+**Questions**
+- *What is a lost wakeup?* The signal is sent after a thread has checked the
+  condition but before it sleeps. Holding the mutex for both prevents it.
+
+### Producer-consumer and thread pools
+
+**What they are.** Producers put work in a queue and consumers take it out. A
+thread pool is a fixed number of consumers that live for the whole run.
+
+**Why they are needed.** The queue separates creating work from doing it. A
+fixed pool avoids the cost of a new thread per task and limits how much runs at
+once.
+
+**In this project.** The main thread is the producer and the workers are the
+consumers:
+
+```
+main --queue_add--> [ 1 | 2 | 3 | ... | 15 ] --queue_take--> worker 1
+                                                        +--> worker 2
+                                                        +--> worker 3
+                                                        +--> worker 4
+```
+
+A classic queue has two conditions, "not empty" and "not full". Ours needs only
+the first, because there is room for all the games.
+
+**Sharing the work.** Each worker takes a new game when it is free. Giving every
+worker a fixed list would be worse: one could get all the long games while the
+others finish early and do nothing.
+
+**Common mistakes**
+- No way to end: consumers sleep forever on an empty queue. `queue_close` solves
+  this.
+
+**Questions**
+- *How many threads should a pool have?* For work on the CPU, about one per core.
+  For work that mostly waits, more can help. Here the bots use the CPU, so more
+  workers than cores would only make them compete.
+
 ## Interview questions
 
 **Why use Stockfish as the referee instead of writing the rules?**
