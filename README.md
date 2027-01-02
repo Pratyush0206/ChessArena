@@ -11,8 +11,8 @@ so the project contains no chess logic of its own.
 
 ## Status
 
-Three games are played one after another: a bot that never answers, a bot that
-cheats, and a normal game. Parallel games come next.
+Six players meet once each, and the 15 games run in parallel on worker threads.
+A player can still be in two games at once; player locks come next.
 
 | Phase | Goal | Done |
 |---|---|---|
@@ -47,9 +47,16 @@ make
 Run it from the project folder, because it starts `./slow_bot` and
 `./cheater_bot`. Press Ctrl+C to stop early.
 
+To see only the results:
+
+```bash
+./arena | grep result
+```
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--stockfish PATH` | `stockfish` from `PATH` | Stockfish program |
+| `--workers N` | 4 | number of worker threads (at most 16) |
 | `--movetime MS` | 100 | thinking time per move |
 | `--memory MB` | 1024 | memory cap for each bot |
 
