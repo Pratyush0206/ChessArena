@@ -178,12 +178,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (tournament_run(players, move_ms, memory_mb) < 0) {
-        if (stop_requested()) {
-            printf("Stopped by a signal.\n");
-        } else {
-            fprintf(stderr, "The games were stopped because of an error.\n");
-        }
+    if (tournament_run(players, 4, move_ms, memory_mb) < 0) {
+        fprintf(stderr, "The games were stopped because of an error.\n");
+        exit_code = 1;
+    } else if (stop_requested()) {
+        printf("Stopped by a signal.\n");
         exit_code = 1;
     }
 
