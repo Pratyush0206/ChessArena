@@ -1,6 +1,7 @@
 #include "game.h"
 #include "referee.h"
 #include "stop.h"
+#include "tournament.h"
 
 #include <errno.h>
 #include <getopt.h>
@@ -11,9 +12,6 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-#define PLAYER_COUNT 6
-#define GAME_COUNT 3
 
 static void print_usage(void)
 {
@@ -77,19 +75,6 @@ static int find_program(const char *name, char *path, size_t size)
     return -1;
 }
 
-static void print_result(const Player *white, const Player *black,
-                         const GameResult *result)
-{
-    if (result->winner == WHITE) {
-        printf("Result: %s beat %s", white->name, black->name);
-    } else if (result->winner == BLACK) {
-        printf("Result: %s beat %s", black->name, white->name);
-    } else {
-        printf("Result: draw");
-    }
-    printf(" (%s) after %d half-moves\n", result->reason, result->half_moves);
-}
-
 static void set_player(Player *player, const char *name, const char *path,
                        int skill)
 {
@@ -117,26 +102,6 @@ static int check_players(const Player *players)
             perror(players[i].path);
             return -1;
         }
-    }
-    return 0;
-}
-
-static int play_games(const Player *players, int move_ms, long memory_mb)
-{
-    const int games[GAME_COUNT][2] = {{1, 4}, {5, 3}, {1, 3}};
-    const Player *white;
-    const Player *black;
-    GameResult result;
-    int i;
-
-    for (i = 0; i < GAME_COUNT; i++) {
-        white = &players[games[i][0]];
-        black = &players[games[i][1]];
-        if (game_play(i + 1, white, black, move_ms, memory_mb,
-                      &result) < 0) {
-            return -1;
-        }
-        print_result(white, black, &result);
     }
     return 0;
 }
@@ -213,7 +178,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (play_games(players, move_ms, memory_mb) < 0) {
+    if (tournament_run(players, move_ms, memory_mb) < 0) {
         if (stop_requested()) {
             printf("Stopped by a signal.\n");
         } else {
