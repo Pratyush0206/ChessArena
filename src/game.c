@@ -44,7 +44,8 @@ static int ask_move(Bot *bot, const char *moves, int move_ms, char *move)
     return 0;
 }
 
-static int play_moves(Bot *white, Bot *black, int move_ms, GameResult *result)
+static int play_moves(int number, Bot *white, Bot *black, int move_ms,
+                      GameResult *result)
 {
     char moves[MAX_HALF_MOVES * MOVE_SIZE];
     char move[MOVE_SIZE];
@@ -94,7 +95,8 @@ static int play_moves(Bot *white, Bot *black, int move_ms, GameResult *result)
             return 0;
         }
         if (!referee_is_legal(&position, move)) {
-            printf("%s played %s: illegal\n", bot->name, move);
+            printf("Game %d: %s played %s: illegal\n", number, bot->name,
+                   move);
             result->winner = other_side(side);
             result->reason = "illegal move";
             return 0;
@@ -105,14 +107,15 @@ static int play_moves(Bot *white, Bot *black, int move_ms, GameResult *result)
         }
         strcat(moves, move);
         result->half_moves = result->half_moves + 1;
-        printf("%d. %s played %s: legal\n", result->half_moves, bot->name, move);
+        printf("Game %d, move %d: %s played %s: legal\n", number,
+               result->half_moves, bot->name, move);
 
         side = other_side(side);
     }
 }
 
-int game_play(const Player *white, const Player *black, int move_ms,
-              long memory_mb, GameResult *result)
+int game_play(int number, const Player *white, const Player *black,
+              int move_ms, long memory_mb, GameResult *result)
 {
     Bot white_bot;
     Bot black_bot;
@@ -137,7 +140,8 @@ int game_play(const Player *white, const Player *black, int move_ms,
         result->winner = WHITE;
         result->reason = failure_reason(&black_bot);
     } else {
-        status = play_moves(&white_bot, &black_bot, move_ms, result);
+        status = play_moves(number, &white_bot, &black_bot, move_ms,
+                            result);
     }
     if (stop_requested()) {
         status = -1;

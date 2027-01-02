@@ -20,7 +20,7 @@ typedef struct {
     int half_moves;
 } GameResult;
 
-int game_play(const Player *white, const Player *black, int move_ms,
-              long memory_mb, GameResult *result);
+int game_play(int number, const Player *white, const Player *black,
+              int move_ms, long memory_mb, GameResult *result);
 
 #endif

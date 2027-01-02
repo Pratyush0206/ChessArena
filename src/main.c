@@ -132,7 +132,8 @@ static int play_games(const Player *players, int move_ms, long memory_mb)
     for (i = 0; i < GAME_COUNT; i++) {
         white = &players[games[i][0]];
         black = &players[games[i][1]];
-        if (game_play(white, black, move_ms, memory_mb, &result) < 0) {
+        if (game_play(i + 1, white, black, move_ms, memory_mb,
+                      &result) < 0) {
             return -1;
         }
         print_result(white, black, &result);
