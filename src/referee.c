@@ -1,10 +1,12 @@
 #include "referee.h"
 #include "bot.h"
+#include "sync.h"
 
 #include <stdio.h>
 #include <string.h>
 
 static Bot referee;
+static pthread_mutex_t referee_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 int referee_start(const char *path, long memory_mb)
 {
@@ -107,7 +109,7 @@ static int read_check(Position *position)
     return 0;
 }
 
-int referee_look(const char *moves, Position *position)
+static int look_at_position(const char *moves, Position *position)
 {
     position->in_check = false;
     bot_set_deadline(&referee, REPLY_LIMIT_MS);
@@ -125,6 +127,16 @@ int referee_look(const char *moves, Position *position)
         return read_check(position);
     }
     return 0;
+}
+
+int referee_look(const char *moves, Position *position)
+{
+    int status;
+
+    sync_lock(&referee_mutex);
+    status = look_at_position(moves, position);
+    sync_unlock(&referee_mutex);
+    return status;
 }
 
 bool referee_is_legal(const Position *position, const char *move)
