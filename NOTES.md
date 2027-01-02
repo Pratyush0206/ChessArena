@@ -9,8 +9,9 @@ reasons behind the design, and likely interview questions.
 4. [Code walkthrough](#code-walkthrough)
 5. [System calls used](#system-calls-used)
 6. [Design decisions](#design-decisions)
-7. [Interview questions](#interview-questions)
-8. [Practice](#practice)
+7. [Topics in detail](#topics-in-detail)
+8. [Interview questions](#interview-questions)
+9. [Practice](#practice)
 
 ## The project in simple words
 
@@ -18,9 +19,9 @@ The arena runs chess games between programs. It knows nothing about chess. It
 starts the programs, carries messages between them, and enforces the rules by
 asking a referee.
 
-Right now it plays three games, one after another: SF-5 against the slow bot,
-the cheater against SF-20, and SF-5 against SF-20. Each game needs four
-processes:
+Six players meet once each, which makes 15 games. Worker threads take games
+from a queue, so several games run at the same time. This is what one game
+looks like:
 
 ```
                  arena (our program)
@@ -30,6 +31,9 @@ processes:
        White bot      Black bot     Referee
       (Stockfish)    (Stockfish)   (Stockfish)
 ```
+
+The referee is shared by all games. With 4 workers there are up to 9 child
+processes: 8 players and the referee.
 
 Each child process is connected by two pipes. One carries commands from the
 arena to the child, the other carries replies back. The child does not know
@@ -175,8 +179,12 @@ output format is not what we expect, and continuing would be unsafe.
 **`read_check`** sends `d` and reads the `Checkers:` line. If a square follows,
 the king is in check.
 
-**`referee_look`** sends the position and uses the two functions above. It asks
-about check only when there are no legal moves.
+**`look_at_position`** sends the position and uses the two functions above. It
+asks about check only when there are no legal moves.
+
+**`referee_look`** locks the referee, calls `look_at_position`, and unlocks it.
+All workers share one referee process. Without the lock, two workers could mix
+their commands and read each other's answers.
 
 **`referee_is_legal`** searches the list for a move. Returns true or false.
 
@@ -207,9 +215,11 @@ A bot that fails during setup loses.
 signal thread. Threads inherit blocked signals, so the signals stay blocked in
 every thread created later.
 
+**`stop_now`** sets the stop flag and writes one byte to the pipe. Any thread
+may call it.
+
 **`wait_for_signal`** is the signal thread. `sigwait` sleeps until one of the
-blocked signals arrives. The thread then sets the stop flag and writes one byte
-to the pipe.
+blocked signals arrives. The thread then calls `stop_now`.
 
 **`stop_requested`** tells whether the arena should stop. The flag is atomic,
 because one thread writes it while others read it.
@@ -220,6 +230,55 @@ and wakes every thread, not just one.
 
 **`stop_finish`** ends the signal thread when no signal came, and closes the
 pipe.
+
+### `src/sync.h` and `src/sync.c`: checked thread calls
+
+pthread functions return an error number. These helpers check it, so the rest
+of the code stays short. An error here means a bug in our program, so `check`
+prints it and aborts.
+
+**`check`** prints the error and aborts if there is one.
+
+**`sync_lock`** and **`sync_unlock`** lock and unlock a mutex.
+
+**`sync_wait`** sleeps on a condition variable.
+
+**`sync_wake_one`** and **`sync_wake_all`** wake one or all sleeping threads.
+
+### `src/queue.h` and `src/queue.c`: the game queue
+
+`added` counts games put in and `taken` counts games taken out. If they are
+equal, the queue is empty.
+
+**`queue_init`** and **`queue_destroy`** set it up and clean it up.
+
+**`queue_add`** adds a game and wakes one sleeping worker.
+
+**`queue_take`** returns the next game. It sleeps while the queue is empty but
+still open. It returns false once the queue is empty and closed.
+
+**`queue_close`** says that no more games will come and wakes every worker.
+
+### `src/tournament.h` and `src/tournament.c`: all 15 games
+
+`schedule` lists the games in rounds of three that share no players. A simple
+nested loop would give 0-1, 0-2, 0-3 and so on, where every game needs player 0.
+
+**`print_result`** prints one result with a single `printf` call, so that lines
+from different threads do not mix.
+
+**`run_worker`** is the code of each worker thread. It takes games and plays
+them until the queue is finished. If a game cannot be refereed, it marks the
+tournament as failed and stops everybody.
+
+**`add_games`** puts the schedule into the queue.
+
+**`start_workers`** creates the threads and returns how many it started.
+
+**`join_workers`** waits for them to end.
+
+**`tournament_run`** starts the workers, adds the games, closes the queue, and
+waits. The workers start first, so they really do sleep on the empty queue.
 
 ### `bots/slow_bot.c` and `bots/cheater_bot.c`
 
@@ -240,15 +299,11 @@ copies `PATH` first, because `strtok_r` changes the text it splits.
 
 **`check_players`** makes sure every bot program exists before starting.
 
-**`play_games`** plays the three games in turn.
-
-**`print_result`** prints the winner and the reason.
-
 **`check_no_children`** proves nothing was left behind. `waitpid(-1, ...)` asks
 about any child. The error `ECHILD` means there are none.
 
 **`main`** reads the options, finds Stockfish, ignores `SIGPIPE`, starts the
-signal thread and the referee, plays the games, and shuts everything down.
+signal thread and the referee, runs the tournament, and shuts everything down.
 
 ### `Makefile`
 
@@ -266,6 +321,9 @@ that was built.
 | `setrlimit` with `RLIMIT_AS` | cap the bot's address space |
 | `read`, `write`, `close` | talk to the bot |
 | `waitpid` | reap the bot so that it does not stay a zombie |
+| `pthread_create`, `pthread_join` | start workers and wait for them |
+| `pthread_mutex_*` | protect the queue and the referee |
+| `pthread_cond_*` | let workers sleep until a game is queued |
 | `poll` | wait for a bot with a time limit |
 | `clock_gettime` | measure the deadline |
 | `kill` with `SIGKILL` | end a stuck bot |
@@ -290,7 +348,13 @@ that was built.
 - **One signal thread:** almost nothing is safe inside a signal handler. After
   `sigwait`, the code runs in a normal thread and may call anything.
 
-**Current limitation:** games run one at a time. Parallel games are next.
+- **One shared referee:** checking a move takes very little time, so one process
+  is enough. One per worker would use more memory for little gain.
+- **The queue is locked only to copy a game:** the game itself is played without
+  the lock. Otherwise only one game could run at a time.
+
+**Current limitation:** a player can be in two games at once. Player locks are
+the next step.
 
 ## Interview questions
 
@@ -357,6 +421,25 @@ would not work, because a sleeping thread cannot check anything.
 Blocked signals are inherited through `fork` and stay blocked after `exec`.
 Without the reset, `SIGTERM` would have no effect on the bots.
 
+**Why is the condition checked in a `while` loop and not an `if`?**
+A thread can wake up without a signal (a spurious wakeup), and another worker
+may take the game first. After waking, the condition must be checked again.
+
+**Why does `pthread_cond_wait` need the mutex?**
+It unlocks the mutex and goes to sleep as one step. If these were two steps, a
+game could be added in between, and the worker would sleep through the signal.
+
+**Why close the queue instead of only checking that it is empty?**
+Empty can mean "nothing yet" or "nothing ever again". Closing tells them apart.
+
+**Does the referee mutex slow the games down?**
+A little, because only one move is checked at a time. Bots think in parallel
+and that takes most of the time.
+
+**How did you test the queue?**
+8 threads took 32 games in each of 100 rounds, under ThreadSanitizer. Every
+game was taken exactly once.
+
 ## Practice
 
 Explain in your own words:
@@ -366,6 +449,8 @@ Explain in your own words:
 3. Why does `bot_send` need a loop around `write`?
 4. Why does one byte in the stop pipe wake every thread?
 5. What happens if a bot ignores `quit`?
+6. Why does the worker not hold the queue lock while it plays?
+7. What would happen if `queue_close` woke only one worker?
 
-Change to make yourself: print how long the game took, using
-`clock_gettime(CLOCK_MONOTONIC)` in `main.c`.
+Change to make yourself: print how long each game took, using
+`clock_gettime(CLOCK_MONOTONIC)` in `run_worker`.
