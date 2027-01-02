@@ -1,7 +1,7 @@
 CC = gcc
 CFLAGS = -std=c11 -D_GNU_SOURCE -Wall -Wextra -g -pthread
-SOURCES = src/main.c src/game.c src/referee.c src/bot.c src/stop.c
-HEADERS = src/game.h src/referee.h src/bot.h src/stop.h
+SOURCES = src/main.c src/game.c src/referee.c src/bot.c src/stop.c src/sync.c
+HEADERS = src/game.h src/referee.h src/bot.h src/stop.h src/sync.h
 
 all: arena slow_bot cheater_bot
 
