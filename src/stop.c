@@ -13,6 +13,14 @@ static sigset_t stop_signals;
 static atomic_bool stopping;
 static int stop_pipe[2];
 
+void stop_now(void)
+{
+    atomic_store(&stopping, true);
+    if (write(stop_pipe[1], "x", 1) < 0) {
+        perror("write");
+    }
+}
+
 static void *wait_for_signal(void *argument)
 {
     int signal_number;
@@ -23,10 +31,7 @@ static void *wait_for_signal(void *argument)
     if (error != 0) {
         fprintf(stderr, "sigwait: %s\n", strerror(error));
     }
-    atomic_store(&stopping, true);
-    if (write(stop_pipe[1], "x", 1) < 0) {
-        perror("write");
-    }
+    stop_now();
     return NULL;
 }
 
