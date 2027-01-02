@@ -15,6 +15,12 @@ int queue_init(GameQueue *queue)
         fprintf(stderr, "pthread_mutex_init: %s\n", strerror(error));
         return -1;
     }
+    error = pthread_cond_init(&queue->changed, NULL);
+    if (error != 0) {
+        fprintf(stderr, "pthread_cond_init: %s\n", strerror(error));
+        pthread_mutex_destroy(&queue->mutex);
+        return -1;
+    }
     return 0;
 }
 
@@ -28,14 +34,31 @@ int queue_add(GameQueue *queue, const Game *game)
     }
     queue->games[queue->added] = *game;
     queue->added = queue->added + 1;
+    sync_wake_one(&queue->changed);
     sync_unlock(&queue->mutex);
     return 0;
+}
+
+void queue_take(GameQueue *queue, Game *game)
+{
+    sync_lock(&queue->mutex);
+    while (queue->taken == queue->added) {
+        sync_wait(&queue->changed, &queue->mutex);
+    }
+    *game = queue->games[queue->taken];
+    queue->taken = queue->taken + 1;
+    sync_unlock(&queue->mutex);
 }
 
 int queue_destroy(GameQueue *queue)
 {
     int error;
 
+    error = pthread_cond_destroy(&queue->changed);
+    if (error != 0) {
+        fprintf(stderr, "pthread_cond_destroy: %s\n", strerror(error));
+        return -1;
+    }
     error = pthread_mutex_destroy(&queue->mutex);
     if (error != 0) {
         fprintf(stderr, "pthread_mutex_destroy: %s\n", strerror(error));

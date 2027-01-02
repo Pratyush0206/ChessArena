@@ -21,3 +21,13 @@ void sync_unlock(pthread_mutex_t *mutex)
 {
     check(pthread_mutex_unlock(mutex), "pthread_mutex_unlock");
 }
+
+void sync_wait(pthread_cond_t *condition, pthread_mutex_t *mutex)
+{
+    check(pthread_cond_wait(condition, mutex), "pthread_cond_wait");
+}
+
+void sync_wake_one(pthread_cond_t *condition)
+{
+    check(pthread_cond_signal(condition), "pthread_cond_signal");
+}

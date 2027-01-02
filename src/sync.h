@@ -5,5 +5,7 @@
 
 void sync_lock(pthread_mutex_t *mutex);
 void sync_unlock(pthread_mutex_t *mutex);
+void sync_wait(pthread_cond_t *condition, pthread_mutex_t *mutex);
+void sync_wake_one(pthread_cond_t *condition);
 
 #endif
